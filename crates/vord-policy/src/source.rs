@@ -95,7 +95,7 @@ pub fn build_snapshot_summary(policy_sha256: String, model: &PolicyModel) -> Pol
     }
 }
 
-/// Extension hook invoked when a policy snapshot is loaded or reloaded (Phase 5 ClickHouse sync).
+/// Extension hook invoked when a policy snapshot is loaded or reloaded (Phase 6 ClickHouse sync).
 pub trait PolicyChangeHook: Send + Sync {
     fn on_policy_loaded(&self, summary: &PolicySnapshotSummary);
 }

@@ -22,11 +22,13 @@ Phase 1 delivers a standalone Rust binary (`vord`) that runs directly beside one
 
 ### Non-goals (deferred to later phases)
 
-- Outbound egress proxy and AWS S3/Secrets Manager sync (Phase 2).
+- Process-trust hardening between vord and its child, key lifecycle limits, signed identity headers (Phase 1.5).
+- Outbound egress proxy (Phase 2a) and signed AWS S3/Secrets Manager policy sync (Phase 2b).
 - `cel: |` rule evaluation and WAF inspection (Phase 3; `cel:` keys in YAML fail closed in Phase 1).
-- Local management API for runtime key CRUD (Phase 4).
-- External ClickHouse policy-snapshot publishing (Phase 5; only the `PolicyChangeHook` trait seam is created now).
-- OS privilege dropping, Landlock, and seccomp sandboxing (Phase 6).
+- Local management API for runtime key CRUD (Phase 5).
+- External ClickHouse policy-snapshot publishing (Phase 6; only the `PolicyChangeHook` trait seam is created now).
+- OS privilege dropping, Landlock, and seccomp sandboxing (Phase 4).
+- Native TLS and mTLS (Phase 7); a managed load balancer such as ALB terminates TLS.
 
 ## Proposed architecture
 
@@ -64,7 +66,7 @@ The workspace uses a Functional Core / Imperative Shell split across three crate
 ### Local config + out-of-band hooks vs centralized runtime control plane
 
 - **Centralized runtime control plane** (fetching every auth decision or dynamic policy over RPC during requests) creates a correlated fleet-wide failure mode if the control plane is unreachable or misconfigured.
-- **Local config with out-of-band `PolicyChangeHook`** keeps the hot path completely isolated per instance while preserving a clean path to Phase 5 global ClickHouse graphs.
+- **Local config with out-of-band `PolicyChangeHook`** keeps the hot path completely isolated per instance while preserving a clean path to Phase 6 global ClickHouse graphs.
 
 ### Functional core (`vord-core`) vs monolithic Pingora filter
 
