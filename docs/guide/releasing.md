@@ -53,7 +53,7 @@ A release publishes:
 - `vord-vX.Y.Z-x86_64-unknown-linux-musl.tar.gz` and `vord-vX.Y.Z-aarch64-unknown-linux-musl.tar.gz`: fully static binaries that run on any Linux distribution.
 - `SHA256SUMS`.
 - `ghcr.io/<owner>/vord:X.Y.Z` (plus `:latest`) for `linux/amd64` and `linux/arm64`. The image contains only `/vord`, built `FROM scratch` and run as a non-root user.
-- Signed build-provenance attestations for the tarballs and the image.
+- Signed build-provenance attestations for the tarballs and the image, when the repository is public. GitHub refuses to store attestations for private repositories owned by a user account (organizations on a paid plan can), so the workflow skips those steps while the repository is private. Verify downloads with `SHA256SUMS` until then.
 
 ## Verifying a download
 

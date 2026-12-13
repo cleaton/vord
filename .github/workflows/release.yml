@@ -7,7 +7,8 @@ name: release
 #   waits for the maintainer to approve it in the `release` environment (required reviewers).
 # - Builds start from a clean checkout with no cache, so a poisoned CI cache cannot reach a release.
 # - Release files and the image get signed build-provenance attestations
-#   (verify with `gh attestation verify`).
+#   (verify with `gh attestation verify`). GitHub only stores attestations for public
+#   repositories (or organization repos on paid plans), so a private user-owned repo skips them.
 # - Actions are pinned to full commit SHAs: GitHub's own, plus jdx/mise-action, which
 #   installs the toolchain pinned in mise.toml so CI runs the same `mise run` tasks as you do.
 #   Publishing uses the preinstalled `gh` and `docker` CLIs.
@@ -97,7 +98,9 @@ jobs:
           cd dist
           sha256sum vord-*.tar.gz > SHA256SUMS
           cat SHA256SUMS
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - name: Attest release files
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/vord-*.tar.gz
       - name: Create GitHub Release
@@ -127,7 +130,9 @@ jobs:
           echo "name=$image" >> "$GITHUB_OUTPUT"
           echo "digest=$(jq -r '."containerimage.digest"' metadata.json)" >> "$GITHUB_OUTPUT"
           docker logout ghcr.io
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - name: Attest image
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.image.outputs.name }}
           subject-digest: ${{ steps.image.outputs.digest }}
