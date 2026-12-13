@@ -32,12 +32,17 @@ Required reviewers on environments and rulesets are free on public repositories.
 
 ## Cutting a release
 
-1. Bump `version` in `[workspace.package]` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and commit.
-2. Tag and push:
+1. Bump the version, commit, and tag in one step:
 
    ```bash
-   git tag -s v0.1.0 -m "vord v0.1.0"   # -s signs the tag; use -a if you don't sign
-   git push origin v0.1.0
+   mise run release 0.1.2
+   ```
+
+   This checks you're on `main` with no uncommitted changes to tracked files and that the tag is new. It then sets `version` in `[workspace.package]`, refreshes `Cargo.lock`, checks that `vord --version` reports the new version, commits `Release v0.1.2`, and creates the tag. The tag is signed if git has `user.signingkey` set, and annotated otherwise. Nothing is pushed.
+2. Push the commit and the tag:
+
+   ```bash
+   git push origin main v0.1.2
    ```
 
    The workflow fails early if the tag doesn't match the workspace version. A tag with a hyphen, such as `v0.2.0-rc.1`, becomes a pre-release and doesn't move the image's `latest` tag.

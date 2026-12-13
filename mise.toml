@@ -9,6 +9,10 @@ run = "cargo build --workspace"
 description = "Build a static musl vord for this machine's architecture into dist/ (needs musl-tools, cmake, file)"
 run = "scripts/ci/build-static.sh"
 
+[tasks.release]
+description = "Bump the workspace version, commit, and tag a release (usage: mise run release 0.1.2); does not push"
+run = "scripts/release.sh"
+
 [tasks."build:release"]
 description = "Build optimized release binary"
 run = "cargo build --release -p vord-proxy"
