@@ -5,3 +5,6 @@
 *.tmp
 .env
 /dist
+
+# Local AI-agent context (not part of the project)
+/_agents/
