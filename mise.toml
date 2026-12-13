@@ -5,6 +5,10 @@ rust = { version = "1.100.1", profile = "minimal", components = "rustfmt,clippy"
 description = "Build the workspace"
 run = "cargo build --workspace"
 
+[tasks."build:static"]
+description = "Build a static musl vord for this machine's architecture into dist/ (needs musl-tools, cmake, file)"
+run = "scripts/ci/build-static.sh"
+
 [tasks."build:release"]
 description = "Build optimized release binary"
 run = "cargo build --release -p vord-proxy"
@@ -19,7 +23,7 @@ run = "cargo fmt --all -- --check"
 
 [tasks.lint]
 description = "Run clippy with warnings denied across all targets"
-run = "cargo clippy --workspace --all-targets -- -D warnings"
+run = "cargo clippy --workspace --all-targets --locked -- -D warnings"
 
 [tasks."test:core"]
 description = "Run deterministic unit and proptest suites in vord-core"
@@ -31,7 +35,7 @@ run = "cargo test -p vord-policy"
 
 [tasks.test]
 description = "Run all workspace unit, property, and integration tests"
-run = "cargo test --workspace"
+run = "cargo test --workspace --locked"
 
 [tasks."test:lifecycle"]
 description = "Run the shutdown/signal/PID-1 lifecycle matrix for vord"

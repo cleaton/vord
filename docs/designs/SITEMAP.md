@@ -8,6 +8,7 @@
 | [Policies and identities](../guide/policies-and-identities.md) | Multi-key rotation, IP/CIDR narrowing, REST/gRPC ACLs, hot reload | Active |
 | [Security defaults and audit logging](../guide/security-and-logging.md) | Built-in controls, tripwires, JSON audit logs, CloudWatch queries | Active |
 | [Process supervision](../guide/process-supervision.md) | Standalone vs PID-1 supervisor, env scrubbing, signal draining | Active |
+| [CI and releases](../guide/releasing.md) | GitHub Actions CI, approval gates, static release builds, GHCR image | Active |
 | [CLI overview](../cli/overview.md) | Subcommands (`run`, `validate`, `hash-key`), flags, exit codes | Active |
 | [Policy and audit reference](../reference/policy-schema.md) | Full YAML 1.2 schema, limits, audit fields, signals, gRPC codes | Active |
 

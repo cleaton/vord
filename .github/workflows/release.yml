@@ -1,0 +1,134 @@
+name: release
+
+# Runs when a version tag (v1.2.3) is pushed. Only people with write access can push tags.
+#
+# Security model:
+# - Building runs with a read-only token. Only the `publish` job can write, and it
+#   waits for the maintainer to approve it in the `release` environment (required reviewers).
+# - Builds start from a clean checkout with no cache, so a poisoned CI cache cannot reach a release.
+# - Release files and the image get signed build-provenance attestations
+#   (verify with `gh attestation verify`).
+# - Actions are pinned to full commit SHAs: GitHub's own, plus jdx/mise-action, which
+#   installs the toolchain pinned in mise.toml so CI runs the same `mise run` tasks as you do.
+#   Publishing uses the preinstalled `gh` and `docker` CLIs.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # mise only runs tasks from config files it trusts; this checkout is the one we run.
+  MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+
+jobs:
+  build:
+    name: build (${{ matrix.arch }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the tag matches the workspace version
+        run: |
+          version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match workspace version $version"
+            exit 1
+          fi
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools cmake file
+      - name: Install the toolchain from mise.toml
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.12.7
+          cache: false
+      - name: Run tests
+        run: mise run test
+      - name: Build static binary
+        run: mise run build:static "$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish release and image
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Pauses until the maintainer approves the deployment (Settings > Environments > release).
+    environment: release
+    permissions:
+      contents: write # create the GitHub Release
+      packages: write # push to ghcr.io
+      id-token: write # sign attestations
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum vord-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/vord-*.tar.gz
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist/vord-*.tar.gz dist/SHA256SUMS \
+            --verify-tag --generate-notes --title "$GITHUB_REF_NAME" "${prerelease[@]}"
+      - name: Build and push image to ghcr.io
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          tags=(--tag "$image:${GITHUB_REF_NAME#v}")
+          if [[ "$GITHUB_REF_NAME" != *-* ]]; then tags+=(--tag "$image:latest"); fi
+          docker buildx create --use --name vord-release
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --file packaging/Dockerfile "${tags[@]}" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$GITHUB_REF_NAME" \
+            --metadata-file metadata.json --push dist/docker
+          echo "name=$image" >> "$GITHUB_OUTPUT"
+          echo "digest=$(jq -r '."containerimage.digest"' metadata.json)" >> "$GITHUB_OUTPUT"
+          docker logout ghcr.io
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true

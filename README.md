@@ -108,6 +108,7 @@ mise run soak        # 5 minutes; mise run soak:long for 2 hours
 - [Security defaults and audit logging](docs/guide/security-and-logging.md)
 - [Process supervision](docs/guide/process-supervision.md)
 - [Soak and lifecycle testing](docs/guide/soak-testing.md)
+- [CI and releases](docs/guide/releasing.md)
 - [CLI overview](docs/cli/overview.md)
 - [Policy and audit reference](docs/reference/policy-schema.md)
 

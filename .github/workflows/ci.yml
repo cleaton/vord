@@ -1,0 +1,82 @@
+name: ci
+
+# Security model:
+# - Uses `pull_request`, never `pull_request_target`: pull requests from forks run with a
+#   read-only token and no access to secrets.
+# - Pull requests from outside contributors only run after the maintainer approves them
+#   (repo setting: Actions > General > "Require approval for all external contributors").
+# - No secrets are referenced anywhere in this workflow.
+# - Actions are pinned to full commit SHAs: GitHub's own, plus jdx/mise-action, which
+#   installs the toolchain pinned in mise.toml so CI runs the same `mise run` tasks as you do.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # mise only runs tasks from config files it trusts; this checkout is the one we run.
+  MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    name: fmt, clippy, tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain from mise.toml
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.12.7
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'mise.toml') }}
+          restore-keys: check-${{ runner.os }}-${{ runner.arch }}-
+      - name: Format
+        run: mise run fmt:check
+      - name: Clippy
+        run: mise run lint
+      - name: Tests (unit, property, integration, shutdown lifecycle)
+        run: mise run test
+
+  static-build:
+    name: static build (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools cmake file
+      - name: Install the toolchain from mise.toml
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.12.7
+      - name: Build static binary
+        run: mise run build:static "ci-${GITHUB_SHA::12}"
