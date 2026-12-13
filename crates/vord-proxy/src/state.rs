@@ -22,6 +22,20 @@ use zeroize::Zeroizing;
 /// Upper bound on tracked entries per detector map to prevent unbounded memory growth.
 pub const MAX_TRACKED_KEYS: usize = 65_536;
 
+/// The key that failed authentications are counted under: the IPv4 address, or the IPv6
+/// `/64` prefix. One host usually controls a whole `/64`, so counting single IPv6 addresses
+/// would let it rotate addresses to dodge the threshold and to fill the map.
+#[must_use]
+pub fn auth_failure_key(ip: IpAddr) -> IpAddr {
+    match vord_core::canonicalize_ip(ip) {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => {
+            let bits = u128::from(v6) & !((1u128 << 64) - 1);
+            IpAddr::V6(std::net::Ipv6Addr::from(bits))
+        }
+    }
+}
+
 /// Minimum interval between full-map stale-entry sweeps on saturation.
 const SWEEP_COOLDOWN_MS: u64 = 5_000;
 
@@ -165,27 +179,44 @@ impl ProxyState {
     }
 
     /// Records a 401 failure for `ip`, returning `true` when brute-force threshold is met.
+    ///
+    /// When the map is full even after a sweep, the failure is not tracked and is reported as
+    /// brute force: under that much distributed failure the detector fails closed instead of
+    /// evicting the counter of an address that is already being watched.
     pub fn record_401(&self, ip: IpAddr, now: TimestampMs) -> bool {
-        if !self.ip_401_windows.contains_key(&ip) && self.ip_401_windows.len() >= MAX_TRACKED_KEYS {
+        let key = auth_failure_key(ip);
+        if !self.ip_401_windows.contains_key(&key) && self.ip_401_windows.len() >= MAX_TRACKED_KEYS
+        {
             if Self::try_claim_sweep(&self.ip_401_sweep_ms, now.0) {
                 self.ip_401_windows
                     .retain(|_, counter| !counter.is_stale(now, WINDOW_MS));
             }
-            if self.ip_401_windows.len() >= MAX_TRACKED_KEYS
-                && let Some(victim) = self.ip_401_windows.iter().next().map(|e| *e.key())
-            {
-                self.ip_401_windows.remove(&victim);
+            if self.ip_401_windows.len() >= MAX_TRACKED_KEYS {
+                return true;
             }
         }
 
-        let mut entry = self.ip_401_windows.entry(ip).or_default();
+        let mut entry = self.ip_401_windows.entry(key).or_default();
         let current = std::mem::take(&mut *entry);
         let (next, triggered) = current.record(now, WINDOW_MS, BRUTEFORCE_401_THRESHOLD);
         *entry = next;
         triggered
     }
 
+    /// Returns `true` when `ip` (grouped as in [`auth_failure_key`]) has at least
+    /// [`BRUTEFORCE_401_THRESHOLD`] failed authentications inside the current window.
+    #[must_use]
+    pub fn is_auth_locked_out(&self, ip: IpAddr, now: TimestampMs) -> bool {
+        self.ip_401_windows
+            .get(&auth_failure_key(ip))
+            .is_some_and(|counter| {
+                counter.count_in_window(now, WINDOW_MS) >= BRUTEFORCE_401_THRESHOLD
+            })
+    }
+
     /// Records a 403 denial for `(identity, key_id)`, returning `true` when probing threshold is met.
+    ///
+    /// Like [`Self::record_401`], a full map reports probing instead of evicting a counter.
     pub fn record_403(&self, identity: &IdentityId, key_id: &KeyId, now: TimestampMs) -> bool {
         let key = (identity.clone(), key_id.clone());
         if !self.key_403_windows.contains_key(&key)
@@ -195,10 +226,8 @@ impl ProxyState {
                 self.key_403_windows
                     .retain(|_, counter| !counter.is_stale(now, WINDOW_MS));
             }
-            if self.key_403_windows.len() >= MAX_TRACKED_KEYS
-                && let Some(victim) = self.key_403_windows.iter().next().map(|e| e.key().clone())
-            {
-                self.key_403_windows.remove(&victim);
+            if self.key_403_windows.len() >= MAX_TRACKED_KEYS {
+                return true;
             }
         }
 
@@ -443,5 +472,90 @@ impl BackgroundService for PolicyReloader {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    fn empty_state() -> ProxyState {
+        let model = PolicyModel {
+            identities: Vec::new(),
+            public_routes: Vec::new(),
+            trusted_proxies: Vec::new(),
+        };
+        let summary = build_snapshot_summary(String::new(), &model);
+        ProxyState::new(
+            CompiledPolicy {
+                model,
+                hmac_key: None,
+                summary,
+            },
+            AuditLogger::stdout(),
+        )
+    }
+
+    #[test]
+    fn auth_failures_are_grouped_by_ipv4_address_and_ipv6_slash_64() {
+        let v4 = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7));
+        assert_eq!(auth_failure_key(v4), v4);
+        let mapped = IpAddr::V6(Ipv4Addr::new(203, 0, 113, 7).to_ipv6_mapped());
+        assert_eq!(auth_failure_key(mapped), v4);
+
+        let a: IpAddr = "2001:db8:1:2:aaaa::1".parse().unwrap();
+        let b: IpAddr = "2001:db8:1:2:ffff:ffff:ffff:ffff".parse().unwrap();
+        let other: IpAddr = "2001:db8:1:3::1".parse().unwrap();
+        let expected = IpAddr::V6("2001:db8:1:2::".parse::<Ipv6Addr>().unwrap());
+        assert_eq!(auth_failure_key(a), expected);
+        assert_eq!(auth_failure_key(b), expected);
+        assert_ne!(auth_failure_key(other), expected);
+    }
+
+    #[test]
+    fn rotating_ipv6_addresses_inside_one_slash_64_still_trips_the_detector() {
+        let state = empty_state();
+        let now = TimestampMs(1_000);
+        let mut triggered = false;
+        for i in 0..BRUTEFORCE_401_THRESHOLD {
+            let ip = IpAddr::V6(Ipv6Addr::new(
+                0x2001,
+                0xdb8,
+                0,
+                1,
+                0,
+                0,
+                0,
+                u16::try_from(i).unwrap(),
+            ));
+            triggered = state.record_401(ip, now);
+        }
+        assert!(triggered);
+        let fresh = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 9, 9, 9, 9));
+        assert!(state.is_auth_locked_out(fresh, now));
+        assert!(!state.is_auth_locked_out(fresh, TimestampMs(now.0 + WINDOW_MS + 1)));
+    }
+
+    #[test]
+    fn full_401_map_flags_new_failures_and_never_evicts_watched_addresses() {
+        let state = empty_state();
+        let now = TimestampMs(1_000);
+        let watched = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
+        for _ in 0..BRUTEFORCE_401_THRESHOLD - 1 {
+            assert!(!state.record_401(watched, now));
+        }
+        // Fill the map with other addresses, all inside the window (nothing to sweep).
+        let mut n: u32 = 0;
+        while state.ip_401_windows.len() < MAX_TRACKED_KEYS {
+            n += 1;
+            state.record_401(IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + n)), now);
+        }
+        // A new address cannot be tracked, so its failure is reported as brute force ...
+        assert!(state.record_401(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), now));
+        assert_eq!(state.ip_401_windows.len(), MAX_TRACKED_KEYS);
+        // ... and the watched address keeps its count: one more failure trips it.
+        assert!(state.record_401(watched, now));
     }
 }

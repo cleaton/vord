@@ -16,6 +16,7 @@ pub enum PathError {
     FragmentNotAllowed,
     InvalidPercentEncoding,
     ForbiddenEncodedByte,
+    NonAsciiByte,
     TraversalSegment,
     QueryNotAllowedInPrefix,
     PercentNotAllowedInPrefix,
@@ -37,6 +38,10 @@ impl fmt::Display for PathError {
             Self::InvalidPercentEncoding => f.write_str("path contains malformed percent encoding"),
             Self::ForbiddenEncodedByte => f.write_str(
                 "path contains forbidden percent-encoded delimiter, dot, percent, or control byte",
+            ),
+            Self::NonAsciiByte => f.write_str(
+                "path contains a non-ASCII byte (raw or percent-encoded); upstreams that decode \
+                 overlong UTF-8 or normalize Unicode could turn it into '.' or '/'",
             ),
             Self::TraversalSegment => f.write_str("path contains '.' or '..' traversal segment"),
             Self::QueryNotAllowedInPrefix => f.write_str("path_prefix must not contain '?'"),
@@ -87,7 +92,10 @@ pub fn canonicalize_ingress_path(raw: &str) -> Result<String, PathError> {
 /// Rejects URIs above `max_url_bytes`, path traversal tokens (`..`, `.`), double slashes
 /// (`//`), backslashes, `;` matrix parameters, NUL/control bytes, `#`, malformed `%`
 /// sequences, and encoded dots/slashes/backslashes/delimiters (`%2e`, `%2f`, `%5c`,
-/// `%3b`, `%25`, `%23`, `%3f`, `%00`).
+/// `%3b`, `%25`, `%23`, `%3f`, `%00`), and non-ASCII bytes, raw or percent-encoded (`%80`
+/// to `%ff`). Non-ASCII is rejected because an upstream that decodes overlong UTF-8
+/// (`%c0%ae`) or applies Unicode normalization (fullwidth `．`) would resolve a dot segment
+/// that this check cannot see, escaping the `path_prefix` the request was authorized for.
 pub fn canonicalize_ingress_path_with_limit(
     raw: &str,
     max_url_bytes: usize,
@@ -126,6 +134,7 @@ pub fn canonicalize_ingress_path_with_limit(
             b'\\' => return Err(PathError::Backslash),
             b';' => return Err(PathError::SemicolonNotAllowed),
             b'/' if i > 0 && bytes[i - 1] == b'/' => return Err(PathError::DoubleSlash),
+            0x80..=0xFF => return Err(PathError::NonAsciiByte),
             b'%' => {
                 let Some(&hi) = bytes.get(i + 1) else {
                     return Err(PathError::InvalidPercentEncoding);
@@ -138,6 +147,9 @@ pub fn canonicalize_ingress_path_with_limit(
                     return Err(PathError::InvalidPercentEncoding);
                 };
                 let decoded = (hi_val << 4) | lo_val;
+                if decoded >= 0x80 {
+                    return Err(PathError::NonAsciiByte);
+                }
                 if is_control_or_nul(decoded)
                     || matches!(decoded, b'.' | b'/' | b'\\' | b';' | b'%' | b'#' | b'?')
                 {
@@ -176,6 +188,7 @@ pub fn validate_policy_path_prefix(prefix: &str) -> Result<String, PathError> {
             b';' => return Err(PathError::SemicolonNotAllowed),
             b'%' => return Err(PathError::PercentNotAllowedInPrefix),
             b'/' if i > 0 && bytes[i - 1] == b'/' => return Err(PathError::DoubleSlash),
+            0x80..=0xFF => return Err(PathError::NonAsciiByte),
             _ => {}
         }
         i += 1;

@@ -13,12 +13,70 @@ use vord_core::{
 };
 use zeroize::Zeroizing;
 
+/// Headers removed from every request before it is forwarded: the caller's credentials,
+/// and the identity headers that only vord may set. Matching ignores `_` versus `-`
+/// (see [`normalize_header_name`]).
 const STRIPPED_HEADERS: [&str; 4] = [
     "authorization",
     "x-api-key",
     "x-caller-identity",
     "x-credential-id",
 ];
+
+/// Identity headers that vord injects upstream; a client sending one is spoofing.
+const IDENTITY_HEADERS: [&str; 2] = ["x-caller-identity", "x-credential-id"];
+
+/// Headers that make common frameworks (Express, Rails/Rack, Symfony, ASP.NET) run a different
+/// method than the request line. Method ACLs only see the request line, so these are rejected.
+const METHOD_OVERRIDE_HEADERS: [&str; 3] = [
+    "x-http-method-override",
+    "x-http-method",
+    "x-method-override",
+];
+
+/// Lowercases a header name and maps `_` to `-`. Upstreams built on CGI-style environments
+/// (WSGI, Rack, PHP) cannot tell `X_Caller_Identity` from `X-Caller-Identity`, so every
+/// security decision about header names compares the normalized form.
+fn normalize_header_name(name: &str) -> String {
+    name.bytes()
+        .map(|b| {
+            if b == b'_' {
+                '-'
+            } else {
+                char::from(b.to_ascii_lowercase())
+            }
+        })
+        .collect()
+}
+
+/// What the header names of one request mean for security, after normalization.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct HeaderNameScan {
+    /// Exact header names (as received) to remove before forwarding.
+    to_strip: Vec<String>,
+    /// The client sent an identity header vord injects, in any spelling.
+    spoofed_identity: bool,
+    /// The client sent a method-override header, in any spelling.
+    method_override: bool,
+}
+
+fn scan_header_names<'a>(names: impl Iterator<Item = &'a str>) -> HeaderNameScan {
+    let mut scan = HeaderNameScan::default();
+    for name in names {
+        let normalized = normalize_header_name(name);
+        let normalized = normalized.as_str();
+        if STRIPPED_HEADERS.contains(&normalized) && !scan.to_strip.iter().any(|n| n == name) {
+            scan.to_strip.push(name.to_owned());
+        }
+        if IDENTITY_HEADERS.contains(&normalized) {
+            scan.spoofed_identity = true;
+        }
+        if METHOD_OVERRIDE_HEADERS.contains(&normalized) {
+            scan.method_override = true;
+        }
+    }
+    scan
+}
 
 /// Configurable request limits and upstream timeouts for [`IngressProxy`].
 #[derive(Clone, Copy, Debug)]
@@ -30,6 +88,11 @@ pub struct ProxyLimits {
     pub upstream_read_timeout: Duration,
     pub upstream_write_timeout: Duration,
     pub upstream_idle_timeout: Duration,
+    /// How long an idle HTTP/1.1 keep-alive connection waits for its next request.
+    pub keepalive_timeout_secs: u64,
+    /// Refuse requests carrying a token from client IPs past the failed-authentication
+    /// threshold (`429 too_many_auth_failures`) until their failures age out of the window.
+    pub auth_failure_lockout: bool,
 }
 
 impl Default for ProxyLimits {
@@ -42,6 +105,8 @@ impl Default for ProxyLimits {
             upstream_read_timeout: Duration::from_secs(30),
             upstream_write_timeout: Duration::from_secs(30),
             upstream_idle_timeout: Duration::from_secs(60),
+            keepalive_timeout_secs: 60,
+            auth_failure_lockout: false,
         }
     }
 }
@@ -204,6 +269,10 @@ impl ProxyHttp for IngressProxy {
         let mono_now = self.state.monotonic_ms();
         ctx.start_ms = wall_now.0;
 
+        // Pingora keeps idle HTTP/1.1 connections open forever by default; bound them.
+        // (Deny responses below switch keep-alive off again; no-op for HTTP/2.)
+        session.set_keepalive(Some(self.limits.keepalive_timeout_secs));
+
         let method_raw = session.req_header().method.as_str().to_string();
         ctx.method = method_raw.clone();
 
@@ -224,11 +293,14 @@ impl ProxyHttp for IngressProxy {
         };
         ctx.protocol = protocol;
 
-        let has_spoofed_identity_header = session
-            .req_header()
-            .headers
-            .contains_key("x-caller-identity")
-            || session.req_header().headers.contains_key("x-credential-id");
+        let header_scan = scan_header_names(
+            session
+                .req_header()
+                .headers
+                .keys()
+                .map(http::HeaderName::as_str),
+        );
+        let has_spoofed_identity_header = header_scan.spoofed_identity;
         if has_spoofed_identity_header {
             ctx.signals.push(SecuritySignal::IdentityHeaderSpoof);
         }
@@ -240,9 +312,10 @@ impl ProxyHttp for IngressProxy {
         let content_length_header = single_header_str(session, "content-length");
 
         // Unconditionally strip auth and identity headers even for --public or denied routes.
+        // Every spelling counts (`X_Caller_Identity`, `x-api_key`, ...).
         let req_header = session.req_header_mut();
-        for name in STRIPPED_HEADERS {
-            req_header.remove_header(name);
+        for name in &header_scan.to_strip {
+            req_header.remove_header(name.as_str());
         }
 
         // Fail closed if peer address is missing or non-inet (never silently treat as 127.0.0.1).
@@ -297,6 +370,29 @@ impl ProxyHttp for IngressProxy {
             write_deny_response(session, protocol, 400, DenyReason::PathTraversal).await?;
             return Ok(true);
         };
+
+        if header_scan.method_override {
+            ctx.decision = "deny";
+            ctx.reason = Some(DenyReason::InvalidRequest.as_str());
+            ctx.denied_status = Some(400);
+            write_deny_response(session, protocol, 400, DenyReason::InvalidRequest).await?;
+            return Ok(true);
+        }
+
+        // Opt-in lockout: once an IP crosses the failed-authentication threshold, stop checking
+        // its tokens at all, so further guesses learn nothing until the failures age out.
+        let presents_token = auth_val.is_some() || api_key_val.is_some();
+        if self.limits.auth_failure_lockout
+            && presents_token
+            && self.state.is_auth_locked_out(resolved_ip, mono_now)
+        {
+            ctx.signals.push(SecuritySignal::AuthBruteforce);
+            ctx.decision = "deny";
+            ctx.reason = Some(DenyReason::TooManyAuthFailures.as_str());
+            ctx.denied_status = Some(429);
+            write_deny_response(session, protocol, 429, DenyReason::TooManyAuthFailures).await?;
+            return Ok(true);
+        }
 
         let Ok(parsed_method) = HttpMethod::parse(&method_raw) else {
             ctx.decision = "deny";

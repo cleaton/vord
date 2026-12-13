@@ -730,3 +730,45 @@ proptest! {
         prop_assert!(granted <= max_possible);
     }
 }
+
+/// Security audit run 1, finding 2: non-ASCII bytes could hide dot segments from this check
+/// (overlong UTF-8 `%c0%ae`, fullwidth `．`) for upstreams that decode or normalize them.
+#[test]
+fn non_ascii_path_bytes_are_rejected_raw_and_encoded() {
+    for bad in [
+        "/v1/orders/%c0%ae%c0%ae/admin",
+        "/v1/orders/%C0%AE",
+        "/v1/orders/%ef%bc%8e%ef%bc%8e/admin",
+        "/v1/orders/%80",
+        "/v1/orders/%FF",
+        "/v1/orders/\u{ff0e}\u{ff0e}/admin",
+        "/v1/caf\u{e9}",
+    ] {
+        assert_eq!(
+            canonicalize_ingress_path(bad),
+            Err(PathError::NonAsciiByte),
+            "expected NonAsciiByte for {bad:?}"
+        );
+    }
+    assert_eq!(
+        canonicalize_ingress_path("/v1/orders/a%20b%7e"),
+        Ok(String::from("/v1/orders/a%20b%7e"))
+    );
+    assert_eq!(
+        validate_policy_path_prefix("/v1/caf\u{e9}"),
+        Err(PathError::NonAsciiByte)
+    );
+}
+
+#[test]
+fn sliding_window_count_does_not_record() {
+    let mut counter = SlidingWindowCounter::new();
+    for t in [1_000, 2_000, 3_000] {
+        counter = counter.record(TimestampMs(t), 60_000, 15).0;
+    }
+    assert_eq!(counter.count_in_window(TimestampMs(3_000), 60_000), 3);
+    assert_eq!(counter.count_in_window(TimestampMs(3_000), 60_000), 3);
+    // Events at or before the cutoff fall out of the window.
+    assert_eq!(counter.count_in_window(TimestampMs(62_000), 60_000), 1);
+    assert_eq!(counter.count_in_window(TimestampMs(70_000), 60_000), 0);
+}

@@ -42,7 +42,7 @@ Every 20 s the policy file is atomically replaced (write a temp file, then `rena
 * Zero failed or refused requests while the generation was live.
 * Graceful scenarios: zero failed in-flight requests, no "still in flight" drain timeouts, and **client responses equal audit records, status by status** (proves the final audit flush).
 * No panics, no dropped audit records, no audit flush timeout, stdout contains only audit JSON.
-* After warm-up, proxy RSS grows by no more than max(16 MiB, 25%), and the fd count by no more than 2 × workers + 32.
+* After warm-up, proxy RSS grows by no more than max(16 MiB, 25%), and the fd count by no more than 2 × workers + 32. The harness starts vord with `--debuggable` so it can read `/proc/<vord>/fd`; production runs keep vord non-dumpable.
 
 Disruptive scenarios (`double-signal`, `child-crash`, `child-exit`) abort work by design. Their aborted requests and audit deltas are reported as notes.
 

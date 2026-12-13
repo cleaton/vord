@@ -363,6 +363,8 @@ impl Harness {
                 &self.cli.drain_timeout_secs.to_string(),
                 "--reload-interval-ms",
                 &PROXY_RELOAD_INTERVAL_MS.to_string(),
+                // Keeps /proc/<vord>/fd readable so the harness can watch the FD count.
+                "--debuggable",
                 "--",
             ])
             .arg(&self.dummy_bin)

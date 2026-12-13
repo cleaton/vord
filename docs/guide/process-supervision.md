@@ -32,7 +32,7 @@ vord run \
 
 ## Secret environment scrubbing
 
-Before spawning `<cmd>`, the supervisor strips every environment variable starting with `VORD_` (such as `VORD_HMAC_KEY`). Non-proxy application variables pass through unchanged. A compromised downstream application cannot read proxy HMAC secrets from `/proc/self/environ`.
+Before spawning `<cmd>`, the supervisor strips every environment variable starting with `VORD_` (such as `VORD_HMAC_KEY`). Non-proxy application variables pass through unchanged. A compromised downstream application cannot read proxy HMAC secrets from `/proc/self/environ`. vord also marks itself non-dumpable (`PR_SET_DUMPABLE=0`) before starting the child, so a child running as the same user cannot read `/proc/<vord pid>/environ` or attach a debugger to vord either. `--debuggable` turns this off for debugging only.
 
 ## Graceful shutdown and exit codes
 

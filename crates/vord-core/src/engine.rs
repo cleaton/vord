@@ -56,6 +56,8 @@ pub enum DenyReason {
     IpNotAllowed,
     RouteNotAllowed,
     RateLimitExceeded,
+    /// The client IP crossed the failed-authentication threshold (opt-in lockout).
+    TooManyAuthFailures,
 }
 
 impl DenyReason {
@@ -76,6 +78,7 @@ impl DenyReason {
             Self::IpNotAllowed => "ip_not_allowed",
             Self::RouteNotAllowed => "route_not_allowed",
             Self::RateLimitExceeded => "rate_limit_exceeded",
+            Self::TooManyAuthFailures => "too_many_auth_failures",
         }
     }
 

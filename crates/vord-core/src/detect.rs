@@ -138,6 +138,14 @@ impl SlidingWindowCounter {
         (self, triggered)
     }
 
+    /// Returns how many recorded events fall inside the window ending at `now`, without
+    /// recording a new one.
+    #[must_use]
+    pub fn count_in_window(&self, now: TimestampMs, window_ms: u64) -> usize {
+        let cutoff = now.0.saturating_sub(window_ms);
+        self.events.iter().filter(|ts| ts.0 > cutoff).count()
+    }
+
     /// Returns `true` when all recorded events have aged past `window_ms`.
     #[must_use]
     pub fn is_stale(&self, now: TimestampMs, window_ms: u64) -> bool {

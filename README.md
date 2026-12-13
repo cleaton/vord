@@ -19,11 +19,15 @@ mise trust
 mise install
 ```
 
-Generate a SHA-256 key digest from stdin (never pass secrets in CLI arguments):
+Create an API key: a random token for the caller, and its SHA-256 digest for `policy.yaml`. The token goes straight into a file readable only by you, so it never shows up in shell history or on screen:
 
 ```bash
-printf 'my-secret-token' | mise run hash-key
+umask 077
+openssl rand -hex 32 > client.token   # give this to the caller via your secret store
+mise run hash-key < client.token      # paste the printed digest under `sha256:` in policy.yaml
 ```
+
+See [Create an API key](docs/guide/getting-started.md#create-an-api-key) for HMAC digests and hashing with `openssl` alone.
 
 Validate a policy file:
 
@@ -111,6 +115,7 @@ mise run soak        # 5 minutes; mise run soak:long for 2 hours
 - [CI and releases](docs/guide/releasing.md)
 - [CLI overview](docs/cli/overview.md)
 - [Policy and audit reference](docs/reference/policy-schema.md)
+- [Limits and defaults](docs/reference/limits.md)
 
 ### Architecture and roadmap (EGM)
 

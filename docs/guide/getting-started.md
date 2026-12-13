@@ -23,32 +23,50 @@ mise run setup:kani
 mise run ci
 ```
 
-## Hash an API key
+## Create an API key
 
-`vord` never stores plaintext tokens in `policy.yaml`. Hash a token from stdin so the raw secret never lands in shell history or process listings:
-
-```bash
-# Always pass tokens via stdin, never as CLI arguments.
-printf 'my-first-secret-token' | mise run hash-key
-```
-
-To use keyed HMAC-SHA-256 digests instead of plain SHA-256, export a secret key (at least 16 bytes) and pass `--hmac`:
+`policy.yaml` never holds the token itself, only its SHA-256 digest. Generate a random token straight into a file that only you can read, so it never appears in your shell history, in process listings or on screen:
 
 ```bash
-export VORD_HMAC_KEY="replace-with-at-least-32-random-bytes"
-printf 'my-first-secret-token' | cargo run -p vord-proxy -- hash-key --hmac
+umask 077                                  # new files are readable by you only
+openssl rand -hex 32 > demo-client.token   # 256-bit random token, 64 hex characters
 ```
+
+Hash it for the policy:
+
+```bash
+mise run hash-key < demo-client.token      # or: vord hash-key < demo-client.token
+```
+
+The command prints a 64-character lowercase hex digest. Without the `vord` binary at hand, `openssl` produces the same value. Strip the trailing newline first, since `vord` hashes the token exactly as callers send it:
+
+```bash
+tr -d '\n' < demo-client.token | openssl dgst -sha256 -r | cut -d' ' -f1
+```
+
+Give the token to the caller through your secret store (for example AWS Secrets Manager), then delete the local copy with `rm demo-client.token`. Anyone who has the token can call the service as this identity, but the digest in `policy.yaml` can't be turned back into a token.
+
+### Optional: HMAC-SHA-256 digests
+
+With plain SHA-256, someone who obtains `policy.yaml` could test guessed tokens against the digests offline. Random 256-bit tokens like the one above can't be guessed. If callers might use weaker tokens, bind the digests to a server-side secret instead. Generate that secret once, store it in your secret store, and pass it to `vord` as `VORD_HMAC_KEY`:
+
+```bash
+openssl rand -hex 32 > vord-hmac.key
+VORD_HMAC_KEY="$(cat vord-hmac.key)" mise run hash-key -- --hmac < demo-client.token
+```
+
+Put the result under `hmac_sha256:` instead of `sha256:`. `vord` needs the same `VORD_HMAC_KEY` at runtime and never passes it on to the supervised service. Use `vord hash-key --hmac` rather than `openssl dgst -hmac`: openssl takes the key as a command-line argument, which other users on the machine can see in the process list.
 
 ## Write a minimal policy
 
-Create `policy.yaml` with one caller identity, one hashed key, and one allowed route:
+Create `policy.yaml` with one caller identity, one hashed key, and one allowed route. Replace the example digest with the one you just generated:
 
 ```yaml
 identities:
   - name: demo-client
     keys:
       - id: k_2026_01
-        # SHA-256 digest of "my-first-secret-token"
+        # Output of `vord hash-key < demo-client.token`
         sha256: "79f88a4b1c879ecb730087c930d5b1b74ef317253bc71e96c047008bd36b29a5"
     allow:
       - methods: [GET]
@@ -103,7 +121,7 @@ The demo container uses [`examples/docker/policy.yaml`](../../examples/docker/po
 
 ## Test requests
 
-Send three requests against your running proxy (`demo-secret-token` when using `mise run demo` or `mise run docker:run`; `my-first-secret-token` when using the minimal `policy.yaml` above):
+Send three requests against your running proxy. The demos (`mise run demo` or `mise run docker:run`) accept the fixed token `demo-secret-token`:
 
 ```bash
 # 1. Public health check passes without credentials (auth headers are still stripped).
@@ -115,6 +133,13 @@ curl -i http://127.0.0.1:8080/v1/orders
 # 3. Private route with a valid Bearer token forwards to upstream with
 #    x-caller-identity and x-credential-id injected.
 curl -i -H "Authorization: Bearer demo-secret-token" \
+  http://127.0.0.1:8080/v1/orders
+```
+
+With your own `policy.yaml`, send the token from your file. `curl -H @file` reads the header from a file, which keeps the token out of the process list:
+
+```bash
+curl -i -H @<(printf 'Authorization: Bearer %s\n' "$(cat demo-client.token)") \
   http://127.0.0.1:8080/v1/orders
 ```
 

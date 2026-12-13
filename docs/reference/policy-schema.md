@@ -78,7 +78,7 @@ Every request produces one single-line JSON object on stdout:
 | `ts_ms` | `u64` | Request start time in Unix epoch milliseconds. |
 | `severity` | String | `"info"`, `"warn"`, or `"high"`. |
 | `decision` | String | `"allow"` or `"deny"`. |
-| `reason` | String (optional) | Present on `"deny"`: `path_traversal`, `uri_too_long`, `invalid_method`, `invalid_request`, `missing_peer_addr`, `missing_token`, `invalid_token`, `disabled_key`, `expired_key`, `ip_not_allowed`, `route_not_allowed`, `rate_limit_exceeded`, `payload_too_large`, `upstream_error`. |
+| `reason` | String (optional) | Present on `"deny"`: `path_traversal`, `uri_too_long`, `invalid_method`, `invalid_request`, `missing_peer_addr`, `missing_token`, `invalid_token`, `disabled_key`, `expired_key`, `ip_not_allowed`, `route_not_allowed`, `rate_limit_exceeded`, `too_many_auth_failures`, `payload_too_large`, `upstream_error`. |
 | `caller` | String (optional) | Matched identity name when available. |
 | `key_id` | String (optional) | Matched key ID when available. |
 | `client_ip` | String | Canonicalized client IP after trusted-proxy XFF resolution. |
@@ -101,6 +101,7 @@ Every request produces one single-line JSON object on stdout:
 | `expired_key_used` | `warn` | Matched key has `now >= expires_at`. |
 | `disabled_key_used` | `warn` | Matched key has `disabled: true`. |
 | `rate_limit_exceeded` | `warn` | Per-`(caller, key_id)` token bucket exhausted. |
+| `too_many_auth_failures` | `high` | Client IP is locked out after repeated failed authentications (`--auth-failure-lockout`). |
 
 ## HTTP to gRPC error mapping
 

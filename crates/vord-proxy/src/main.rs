@@ -1,9 +1,11 @@
+mod conn_limit;
 mod ingress;
 mod lifecycle;
 mod logger;
 mod state;
 mod supervisor;
 
+use crate::conn_limit::ConnectionLimit;
 use crate::ingress::{IngressProxy, ProxyLimits};
 use crate::lifecycle::ShutdownController;
 use crate::logger::{AuditLogger, log_stderr};
@@ -14,10 +16,11 @@ use crate::supervisor::{
 use clap::{Args, Parser, Subcommand};
 use pingora::apps::HttpServerOptions;
 use pingora::protocols::http::v2::server::default_h2_options;
-use pingora::proxy::http_proxy_service;
+use pingora::proxy::http_proxy;
 use pingora::server::configuration::ServerConf;
 use pingora::server::{RunArgs, Server};
 use pingora::services::background::background_service;
+use pingora::services::listening::Service;
 use std::io::Read;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -93,6 +96,29 @@ struct RunArgsCli {
 
     #[arg(long)]
     max_body_bytes: Option<u64>,
+
+    /// Maximum downstream connections served at once; more are closed right after accept.
+    /// Keep it below the open-file limit (`ulimit -n`), leaving room for upstream connections.
+    #[arg(long, default_value_t = 4096)]
+    max_connections: usize,
+
+    /// Seconds an idle HTTP/1.1 keep-alive connection waits for its next request.
+    #[arg(long, default_value_t = 60)]
+    keepalive_timeout_secs: u64,
+
+    /// Answer `429 too_many_auth_failures` to requests carrying a token from a client IP
+    /// (IPv6: its /64) with 15 or more failed authentications in the last 60 s. Only enable
+    /// it when vord sees real client IPs (directly, or via `--trusted-proxy`): behind a load
+    /// balancer without it, every client shares one IP and one attacker locks everyone out.
+    #[arg(long)]
+    auth_failure_lockout: bool,
+
+    /// Keep vord dumpable (debugging only). By default vord sets `PR_SET_DUMPABLE=0`, so a
+    /// supervised service running as the same user cannot read `/proc/<vord>/environ`
+    /// (where `VORD_HMAC_KEY` lives) or attach a debugger to vord. This flag also lets
+    /// same-user tools see `/proc/<vord>/fd`, which the soak test uses to watch for leaks.
+    #[arg(long)]
+    debuggable: bool,
 
     #[arg(long, default_value_t = 100)]
     h2_max_concurrent_streams: u32,
@@ -257,8 +283,22 @@ fn run_proxy(args: RunArgsCli) -> i32 {
         return 1;
     }
 
+    // Before reading any secret or starting the child: a same-user child must not be able to
+    // read vord's memory or /proc/<vord>/environ. The child gets a fresh dumpable flag at exec.
+    if !args.debuggable
+        && let Err(err) = nix::sys::prctl::set_dumpable(false)
+    {
+        log_stderr(&format!("failed to set PR_SET_DUMPABLE=0: {err}"));
+        return 1;
+    }
+
     if args.reload_interval_ms == 0 {
         log_stderr("--reload-interval-ms must be greater than 0");
+        return 1;
+    }
+    // Pingora treats a keep-alive timeout of 0 as "forever", so 0 is not allowed.
+    if args.keepalive_timeout_secs == 0 || args.max_connections == 0 {
+        log_stderr("--keepalive-timeout-secs and --max-connections must be greater than 0");
         return 1;
     }
     if args.max_url_bytes == 0 || args.max_token_bytes == 0 {
@@ -304,6 +344,8 @@ fn run_proxy(args: RunArgsCli) -> i32 {
         max_url_bytes: args.max_url_bytes,
         max_token_bytes: args.max_token_bytes,
         max_body_bytes: args.max_body_bytes,
+        keepalive_timeout_secs: args.keepalive_timeout_secs,
+        auth_failure_lockout: args.auth_failure_lockout,
         ..ProxyLimits::default()
     };
 
@@ -341,20 +383,21 @@ fn run_proxy(args: RunArgsCli) -> i32 {
     let mut server = Server::new_with_opt_and_conf(None, server_conf);
     server.bootstrap();
 
-    let mut proxy_service = http_proxy_service(
+    let mut app = http_proxy(
         &server.configuration,
         IngressProxy::new(Arc::clone(&state), args.upstream, upstream_grpc, limits),
     );
-    if let Some(app) = proxy_service.app_logic_mut() {
-        let mut server_opts = HttpServerOptions::default();
-        server_opts.h2c = true;
-        app.server_options = Some(server_opts);
-
-        let mut h2_opts = default_h2_options();
-        h2_opts.max_concurrent_streams(args.h2_max_concurrent_streams);
-        h2_opts.max_header_list_size(args.h2_max_header_list_bytes);
-        app.h2_options = Some(h2_opts);
-    }
+    let mut server_opts = HttpServerOptions::default();
+    server_opts.h2c = true;
+    app.server_options = Some(server_opts);
+    let mut h2_opts = default_h2_options();
+    h2_opts.max_concurrent_streams(args.h2_max_concurrent_streams);
+    h2_opts.max_header_list_size(args.h2_max_header_list_bytes);
+    app.h2_options = Some(h2_opts);
+    let mut proxy_service = Service::new(
+        String::from("vord ingress"),
+        ConnectionLimit::new(app, args.max_connections),
+    );
     proxy_service.add_tcp(&args.listen.to_string());
     server.add_service(proxy_service);
 
