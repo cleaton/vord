@@ -1,0 +1,105 @@
+[tools]
+rust = { version = "1.100.1", profile = "minimal", components = "rustfmt,clippy" }
+
+[tasks.build]
+description = "Build the workspace"
+run = "cargo build --workspace"
+
+[tasks."build:release"]
+description = "Build optimized release binary"
+run = "cargo build --release -p vord-proxy"
+
+[tasks.fmt]
+description = "Format all Rust code"
+run = "cargo fmt --all"
+
+[tasks."fmt:check"]
+description = "Check Rust formatting without modifying files"
+run = "cargo fmt --all -- --check"
+
+[tasks.lint]
+description = "Run clippy with warnings denied across all targets"
+run = "cargo clippy --workspace --all-targets -- -D warnings"
+
+[tasks."test:core"]
+description = "Run deterministic unit and proptest suites in vord-core"
+run = "cargo test -p vord-core"
+
+[tasks."test:policy"]
+description = "Run YAML schema, validation, and hot-reload tests in vord-policy"
+run = "cargo test -p vord-policy"
+
+[tasks.test]
+description = "Run all workspace unit, property, and integration tests"
+run = "cargo test --workspace"
+
+[tasks."test:lifecycle"]
+description = "Run the shutdown/signal/PID-1 lifecycle matrix for vord"
+run = "cargo test -p vord-proxy --test shutdown_lifecycle --test supervisor_lifecycle"
+
+[tasks.soak]
+description = "5-minute local soak: mixed traffic, policy reloads, every shutdown scenario (args pass through)"
+run = """
+cargo build --release -p vord-proxy --bin vord --example dummy_service --example soak
+./target/release/examples/soak --duration 5m --restart-every 30s
+"""
+
+[tasks."soak:long"]
+description = "2-hour local soak with 10-minute generations for RSS/FD trend analysis"
+run = """
+cargo build --release -p vord-proxy --bin vord --example dummy_service --example soak
+./target/release/examples/soak --duration 2h --restart-every 10m --reload-every 30s --sample-every 5s
+"""
+
+[tasks.kani]
+description = "Run Kani formal verification proofs on vord-core"
+run = "cargo kani -p vord-core"
+
+[tasks."setup:kani"]
+description = "Install and initialize kani-verifier if not already present"
+run = """
+if ! command -v kani >/dev/null 2>&1; then
+  cargo install --locked kani-verifier
+  cargo kani setup
+fi
+"""
+
+[tasks.validate]
+description = "Validate the example policy file"
+run = "cargo run -p vord-proxy -- validate --config examples/policy.yaml"
+
+[tasks.hash-key]
+description = "Read a token from stdin and print its lowercase SHA-256 hex digest"
+run = "cargo run -p vord-proxy -- hash-key"
+
+[tasks.demo]
+description = "Run vord locally supervising the example dummy-service"
+run = """
+cargo build -p vord-proxy --bin vord --example dummy_service
+./target/debug/vord run \
+  --config examples/docker/policy.yaml \
+  --listen 127.0.0.1:8080 \
+  --upstream 127.0.0.1:8081 \
+  --public GET:/healthz \
+  -- ./target/debug/examples/dummy_service --listen 127.0.0.1:8081
+"""
+
+[tasks."docker:build"]
+description = "Build the vord + dummy-service Docker demo image"
+run = "docker build -f examples/docker/Dockerfile -t vord-demo ."
+
+[tasks."docker:run"]
+description = "Run the vord + dummy-service Docker demo on port 8080"
+run = "docker run --rm -p 8080:8080 -e VORD_DEMO_SECRET=scrubbed vord-demo"
+
+[tasks."bench:core"]
+description = "Run Criterion microbenchmarks for vord-core"
+run = "cargo bench -p vord-core --bench core_bench"
+
+[tasks."bench:e2e"]
+description = "Run end-to-end oha throughput, 32 MiB streaming RSS, and max-body-bytes benchmarks"
+run = "bash scripts/bench_e2e.sh"
+
+[tasks.ci]
+description = "Run full verification gate (fmt check, lint, tests, kani)"
+depends = ["fmt:check", "lint", "test", "kani"]

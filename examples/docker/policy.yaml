@@ -1,0 +1,14 @@
+identities:
+  - name: demo-billing
+    keys:
+      # SHA-256("demo-secret-token")
+      - id: k_demo_1
+        sha256: "fdc2fd3e76582756a89bfbfa3019a10e80a7134424be907b658ec4609da62582"
+      # SHA-256("demo-rotation-token")
+      - id: k_demo_2
+        sha256: "2a4427f0beb2c331aa26eb8f49f3e8b80b9cb1f0822bab73686059f23459dde9"
+    allow:
+      - methods: [GET]
+        path_prefix: /v1/orders
+      - methods: [POST]
+        path_prefix: /v1/ledger/entries

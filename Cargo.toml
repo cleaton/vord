@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/vord-core",
+    "crates/vord-policy",
+    "crates/vord-proxy",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[workspace.dependencies]
+arc-swap = "1.9"
+async-trait = "0.1"
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+criterion = "0.8"
+dashmap = "6"
+hex = "0.4"
+hmac = "0.13"
+http = "1"
+nix = { version = "0.32", default-features = false, features = ["signal", "process"] }
+pingora = { version = "0.9", default-features = false, features = ["proxy", "rustls"] }
+proptest = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde-saphyr = { version = "3.0", default-features = false, features = ["deserialize"] }
+sha2 = "0.11"
+subtle = "2.6"
+time = { version = "0.3", features = ["parsing"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "signal", "net", "io-util"] }
+zeroize = { version = "1.9", features = ["derive"] }

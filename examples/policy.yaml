@@ -1,0 +1,17 @@
+identities:
+  - name: billing-service
+    allowed_cidrs: ["10.20.0.0/16"]
+    keys:
+      - id: k_2026_08
+        sha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+        expires_at: "2027-01-15T00:00:00Z"
+        allowed_cidrs: ["10.20.4.0/24"]
+      - id: k_2026_12
+        sha256: "4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a"
+    allow:
+      - methods: [GET]
+        path_prefix: /v1/orders
+      - methods: [POST]
+        path_prefix: /v1/ledger/entries
+      - methods: [POST]
+        path_prefix: /orders.v1.OrderService/GetOrder

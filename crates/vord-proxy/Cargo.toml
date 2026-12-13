@@ -1,0 +1,36 @@
+[package]
+name = "vord-proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vord"
+path = "src/main.rs"
+
+[features]
+default = []
+cel = ["vord-core/cel", "vord-policy/cel"]
+waf = ["vord-core/waf"]
+
+[dependencies]
+arc-swap.workspace = true
+async-trait.workspace = true
+vord-core = { path = "../vord-core" }
+vord-policy = { path = "../vord-policy" }
+bytes.workspace = true
+clap.workspace = true
+dashmap.workspace = true
+hex.workspace = true
+http.workspace = true
+nix.workspace = true
+pingora.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+h2 = "0.4"
+
+[lints]
+workspace = true
